@@ -4819,14 +4819,30 @@ async function autoSuspend(){
   }
   if(hits.length) say('⛔ إيقاف تلقائي','تم إيقاف متجر: '+hits.join('، ')+' لتجاوز حد المستحقات','warning');
 }
+/* كل متاجر حساب ميدلاب نفسه (المختبر قد يملك أكثر من متجر: حاسبة أخرى أو إعادة تفعيل) */
+function acctSids(sid){
+  var a=((A.data.reg[sid]||{}).acct)||''; if(!a) return [sid];
+  var l=Object.keys(A.data.reg).filter(function(s){ return (A.data.reg[s]||{}).acct===a; });
+  return l.indexOf(sid)<0 ? [sid].concat(l) : l;
+}
+/* الإيقاف/التشغيل يُطبَّق على كل متاجر الحساب — حتى لا يبقى متجر المختبر الفعلي موقوفاً */
 async function setOff(sid, off, why){
-  try{
+  var sids=acctSids(sid), done=0, fail=0, notes=[];
+  if(!off){
+    var g=A.data.reg[sid]||{}, us=A.users[g.acct];
+    if(us && us.disabled) return say('الحساب معطّل','حساب ميدلاب «'+(g.acct||'')+'» معطّل في «إدارة المستخدمين» — فعّله أولاً، فيعود متجره تلقائياً. التشغيل الآن سيُلغى عند فتح الحسابات.','warning');
+  }
+  for(var i=0;i<sids.length;i++){ var s=sids[i], c=A.data.ctl[s]||{};
+    if(off ? (c.off && s!==sid) : !c.off) continue;   // لا يُعاد كتابة متجر حالته صحيحة (يبقى سبب إيقافه كما هو)
     var u={off:!!off, ts:Date.now()}; if(off) u.why=String(why||'').slice(0,200); else u.why='';
-    await A.db.ref('ctl/'+sid).update(u);
-    A.data.ctl[sid]=Object.assign({},A.data.ctl[sid]||{},u);
-    say(off?'تم الإيقاف':'تم التشغيل', off?'لن يستقبل هذا المتجر طلبات جديدة':'عاد المتجر لاستقبال الطلبات', off?'warning':'success');
-    render();
-  }catch(e){ say('خطأ','تعذّر التحديث — تأكّد من صلاحية الأدمن','error'); }
+    // تشغيل يدوي بينما الرصيد فوق الحد والإيقاف التلقائي مفعّل ⇒ يُعطَّل الإيقاف التلقائي وإلا أُعيد الإيقاف فوراً
+    if(!off && c.auto && c.lim>0 && balanceFor(s)>c.lim){ u.auto=false; notes.push('عُطّل «الإيقاف التلقائي» لأن الرصيد فوق الحد'); }
+    try{ await A.db.ref('ctl/'+s).update(u); A.data.ctl[s]=Object.assign({},c,u); done++; }catch(e){ fail++; }
+  }
+  if(fail && !done) return say('خطأ','تعذّر التحديث — تأكّد من صلاحية الأدمن','error');
+  var many=sids.length>1 ? ' ('+done+' من '+sids.length+' متاجر لهذا الحساب)' : '';
+  say(off?'تم الإيقاف':'تم التشغيل', (off?'لن يستقبل المتجر طلبات جديدة':'عاد المتجر لاستقبال الطلبات')+many+(notes.length?' — '+notes[0]:'')+(fail?' — تعذّر تحديث '+fail:''), fail?'warning':(off?'warning':'success'));
+  render();
 }
 
 /* ═══════════════ الواجهة ═══════════════ */
@@ -4878,7 +4894,8 @@ function listHtml(){
         if(!r.sid) return '<tr class="ac-dim"><td>'+acct+'</td><td colspan="8" class="ac-muted">لم يفعّل المتجر بعد</td></tr>';
         var st=r.ctl.off?(r.ctl.why===ACC_WHY?'<span class="ac-pill bad" title="مخفي من خليك لأن حساب ميدلاب معطّل — يعود عند تفعيل الحساب">⛔ الحساب معطّل</span>':'<span class="ac-pill bad">⛔ موقوف</span>'):'<span class="ac-pill ok">يعمل</span>';
         function cell(s){ return s.tests?'<b>'+fmt(s.com)+'</b><div class="ac-muted">'+s.tests+' تحليل · '+s.acc+' طلب</div>':'<span class="ac-muted">—</span>'; }
-        return '<tr><td>'+acct+'</td><td><span dir="ltr" class="ac-code">'+esc(r.code)+'</span><br>'+st+'</td><td>'+cell(r.d)+'</td><td>'+cell(r.m)+'</td><td>'+cell(r.y)+'</td>'+
+        var nS=acctSids(r.sid).length;
+        return '<tr><td>'+acct+'</td><td><span dir="ltr" class="ac-code">'+esc(r.code)+'</span><br>'+st+(nS>1?'<div class="ac-muted">🏪 متجر من '+nS+' لهذا الحساب</div>':'')+'</td><td>'+cell(r.d)+'</td><td>'+cell(r.m)+'</td><td>'+cell(r.y)+'</td>'+
           '<td><b style="color:'+(r.bal>0?'var(--danger)':'var(--success,#00c853)')+'">'+fmt(r.bal)+'</b>'+(r.ctl.lim?'<div class="ac-muted">الحد '+fmt(r.ctl.lim)+(r.ctl.auto?' · تلقائي':'')+'</div>':'')+'</td>'+
           '<td'+(r.rejRate>=30&&r.all.orders>=5?' style="color:var(--danger);font-weight:800"':'')+'>'+r.rejRate+'%</td>'+
           '<td class="ac-muted">'+(r.all.last?new Date(r.all.last).toLocaleDateString('ar-IQ'):'—')+(r.all.pend?'<div style="color:var(--warning)">'+r.all.pend+' بانتظار القبول</div>':'')+'</td>'+
@@ -4905,7 +4922,11 @@ function detailHtml(sid){
     (c.off?'<span class="ac-pill bad">⛔ موقوف'+(c.why?' — '+esc(c.why):'')+'</span>':'<span class="ac-pill ok">المتجر يعمل</span>')+'</div>'+
     '<div class="ac-kv"><span>كود المتجر</span><b dir="ltr" class="ac-code">'+esc(g.code)+'</b><span>اسم المتجر</span><span>'+esc(g.nm||'—')+'</span>'+
       '<span>تاريخ التفعيل</span><span>'+(g.ts?new Date(g.ts).toLocaleDateString('ar-IQ'):'—')+'</span><span>اشتراك ميدلاب</span><span>'+(u.disabled?'معطّل':u.expiry?('حتى '+new Date(u.expiry).toLocaleDateString('ar-IQ')):(u.type?'دائم':'—'))+'</span>'+
-      '<span>المعرّف</span><span dir="ltr" class="ac-muted">'+esc(sid)+'</span><span>إجمالي الطلبات</span><span>'+all.orders+' (مقبول '+all.acc+' · مرفوض '+all.rej+' · ملغى '+all.can+' · معلّق '+all.pend+')</span></div></div>'+
+      '<span>المعرّف</span><span dir="ltr" class="ac-muted">'+esc(sid)+'</span><span>إجمالي الطلبات</span><span>'+all.orders+' (مقبول '+all.acc+' · مرفوض '+all.rej+' · ملغى '+all.can+' · معلّق '+all.pend+')</span></div>'+
+    (function(){ var l=acctSids(sid); if(l.length<2) return '';
+      return '<div class="ac-warn" style="margin-top:10px">🏪 لهذا الحساب '+l.length+' متاجر — الإيقاف والتشغيل يُطبَّقان عليها كلها: '+l.map(function(s){ var x=A.data.ctl[s]||{}, gg=A.data.reg[s]||{};
+        return '<b dir="ltr" class="ac-code">'+esc(gg.code||s.slice(0,6))+'</b> '+(x.off?'<span class="ac-pill bad">⛔ موقوف</span>':'<span class="ac-pill ok">يعمل</span>')+(s===sid?'':' <button class="btn btn-sm" data-ac="open" data-v="'+esc(s)+'">فتح</button>'); }).join(' · ')+'</div>'; })()+
+    '</div>'+
 
   '<div class="ac-cards">'+sc('إجمالي العمولة',money(all.com),all.tests+' تحليل')+sc('المدفوع',money(p.sum),p.list.length+' دفعة')+
     sc('الرصيد المستحق',money(bal),'',bal>0?'var(--danger)':'var(--success,#00c853)')+sc('العمولة لكل تحليل',money(rateOf(sid)))+'</div>'+
